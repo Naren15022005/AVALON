@@ -1,0 +1,25 @@
+{
+  "name": "avalon",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Avalon — plataforma global de álbumes de estampillas digitales",
+  "packageManager": "pnpm@11.9.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "format": "prettier --write \"**/*.{ts,tsx,js,jsx,json,md}\"",
+    "db:generate": "pnpm --filter @avalon/db generate",
+    "db:migrate": "pnpm --filter @avalon/db migrate"
+  },
+  "devDependencies": {
+    "prettier": "^3.3.3",
+    "turbo": "^2.3.3",
+    "typescript": "^5.6.3"
+  }
+}

@@ -1,0 +1,357 @@
+// Avalon — schema Prisma (single source of truth de la base de datos)
+// Reglas de oro:
+//   - Dinero/moneda SIEMPRE Int (unidad mínima), nunca Float.
+//   - Gemas y Coronas separadas desde la primera migración.
+//   - Toda mutación de balance va junto al insert en Transaction (misma tx de BD).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- Enums ----------
+enum UserRole {
+  COLLECTOR
+  CREATOR
+  ADMIN
+}
+
+enum KycStatus {
+  NONE
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum Currency {
+  GEMAS
+  CORONAS
+}
+
+enum TxType {
+  GEM_PURCHASE
+  PACK_PURCHASE
+  MARKET_SALE
+  MARKET_BUY
+  TRADE_SETTLE
+  REWARD
+  CASHOUT
+  MARKET_FEE
+  CREATOR_REVENUE // revenue share al creador por apertura de sobre UGC
+  ALBUM_COMPLETION_REWARD // bono (topado) por completar un álbum
+  COSMETIC_PURCHASE // compra de cosmético (sink de Gemas)
+  SUBSCRIPTION_PURCHASE // compra de suscripción (sink de Gemas)
+}
+
+enum CosmeticType {
+  STICKER_FRAME
+  PROFILE_THEME
+  PROFILE_BADGE
+}
+
+enum SubscriptionPlan {
+  PREMIUM // membresía premium (sin ads, cosméticos, cooldowns rápidos)
+  STUDIO_PRO // herramientas premium de creador
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  CANCELLED
+  EXPIRED
+}
+
+enum AlbumType {
+  OFFICIAL
+  UGC
+}
+
+enum AlbumStatus {
+  DRAFT
+  PENDING_REVIEW
+  PUBLISHED
+  ARCHIVED
+}
+
+enum Rarity {
+  COMMON
+  RARE
+  EPIC
+  LEGENDARY
+  SPECIAL
+}
+
+enum ListingStatus {
+  ACTIVE
+  SOLD
+  CANCELLED
+}
+
+enum TradeStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  CANCELLED
+  EXPIRED
+}
+
+enum TradeSide {
+  PROPOSER
+  RECEIVER
+}
+
+enum CashoutStatus {
+  PENDING
+  APPROVED
+  PAID
+  REJECTED
+}
+
+enum AuthTokenType {
+  REFRESH // sesión persistente (rotación)
+  EMAIL_VERIFY // verificación de email
+  PASSWORD_RESET // restablecimiento de contraseña
+}
+
+// ---------- Usuarios ----------
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  username     String    @unique
+  passwordHash String
+  role          UserRole  @default(COLLECTOR)
+  kycStatus     KycStatus @default(NONE)
+  emailVerified Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+
+  wallet         Wallet?
+  authTokens     AuthToken[]
+  ownedStickers  UserSticker[]
+  createdAlbums  Album[]          @relation("CreatorAlbums")
+  listings       Listing[]
+  tradesProposed Trade[]          @relation("Proposer")
+  tradesReceived Trade[]          @relation("Receiver")
+  cashouts       CashoutRequest[]
+  cosmetics      UserCosmetic[]
+  subscriptions  Subscription[]
+}
+
+// ---------- Tokens de autenticación (refresh / verificación / reset) ----------
+// Se guarda solo el HASH del token (nunca el valor en claro). Permite rotación
+// y revocación de sesiones.
+model AuthToken {
+  id        String        @id @default(cuid())
+  userId    String
+  user      User          @relation(fields: [userId], references: [id])
+  type      AuthTokenType
+  tokenHash String        @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime      @default(now())
+
+  @@index([userId, type])
+}
+
+// ---------- Wallet + ledger ----------
+model Wallet {
+  id             String   @id @default(cuid())
+  userId         String   @unique
+  user           User     @relation(fields: [userId], references: [id])
+  gemasBalance   Int      @default(0) // balance cacheado (entero, sin decimales)
+  coronasBalance Int      @default(0)
+  updatedAt      DateTime @updatedAt
+
+  transactions Transaction[]
+}
+
+model Transaction {
+  id             String   @id @default(cuid())
+  walletId       String
+  wallet         Wallet   @relation(fields: [walletId], references: [id])
+  currency       Currency
+  amount         Int // con signo: + entra, - sale
+  type           TxType
+  referenceId    String? // id de la operación origen (pack, listing, trade...)
+  idempotencyKey String   @unique // clave anti-doble-procesamiento
+  createdAt      DateTime @default(now())
+
+  @@index([walletId, createdAt])
+}
+
+// ---------- Álbumes y estampillas ----------
+model Album {
+  id            String      @id @default(cuid())
+  title         String
+  description   String?
+  coverImageUrl String?
+  type          AlbumType   @default(OFFICIAL)
+  status        AlbumStatus @default(DRAFT)
+  // % (en puntos básicos) de las Gemas del sobre que se abona al creador como
+  // Coronas al abrirse un sobre de un álbum UGC. 3000 = 30%.
+  revenueShareBps Int       @default(3000)
+  creatorId     String?
+  creator       User?       @relation("CreatorAlbums", fields: [creatorId], references: [id])
+  sponsorId     String?
+  sponsor       Sponsor?    @relation(fields: [sponsorId], references: [id])
+  createdAt     DateTime    @default(now())
+
+  stickers Sticker[]
+  packs    Pack[]
+}
+
+model Sticker {
+  id          String @id @default(cuid())
+  albumId     String
+  album       Album  @relation(fields: [albumId], references: [id])
+  name        String
+  imageUrl    String
+  number      Int // número dentro del álbum (#1, #2...)
+  rarity      Rarity
+  weight      Int // peso para el sorteo (mayor = más probable)
+  totalSupply Int // tope de copias; -1 = ilimitado (evitar en oficiales)
+  mintedCount Int    @default(0) // copias ya emitidas
+
+  ownedBy UserSticker[]
+
+  @@unique([albumId, number])
+  @@index([albumId, rarity])
+}
+
+// Una fila = una copia poseída por un usuario (instancia con serial)
+model UserSticker {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id])
+  stickerId    String
+  sticker      Sticker  @relation(fields: [stickerId], references: [id])
+  serialNumber Int // n.º de serie de la copia (1..totalSupply)
+  isLocked     Boolean  @default(false) // bloqueada si está en trade o listada
+  acquiredAt   DateTime @default(now())
+  // Agrupa las copias acuñadas en una misma apertura de sobre. Permite devolver
+  // el MISMO resultado ante un reintento idempotente (misma Idempotency-Key).
+  openingKey   String?
+
+  listings   Listing[]
+  tradeItems TradeItem[]
+
+  @@index([userId, stickerId])
+  @@index([openingKey])
+}
+
+// ---------- Sobres ----------
+model Pack {
+  id           String  @id @default(cuid())
+  albumId      String
+  album        Album   @relation(fields: [albumId], references: [id])
+  name         String
+  priceGemas   Int
+  stickerCount Int // cuántas estampillas trae el sobre
+  isActive     Boolean @default(true)
+}
+
+// ---------- Marketplace ----------
+model Listing {
+  id            String        @id @default(cuid())
+  sellerId      String
+  seller        User          @relation(fields: [sellerId], references: [id])
+  // Sin @unique global: una estampilla puede listarse de nuevo tras venderse.
+  // Que solo haya UN listado ACTIVE a la vez se garantiza con isLocked + bloqueo
+  // atómico al crear el listado.
+  userStickerId String
+  userSticker   UserSticker   @relation(fields: [userStickerId], references: [id])
+  priceCoronas  Int
+  status        ListingStatus @default(ACTIVE)
+  createdAt     DateTime      @default(now())
+
+  @@index([status, priceCoronas])
+  @@index([userStickerId])
+}
+
+// ---------- Intercambios (escrow) ----------
+model Trade {
+  id         String      @id @default(cuid())
+  proposerId String
+  proposer   User        @relation("Proposer", fields: [proposerId], references: [id])
+  receiverId String
+  receiver   User        @relation("Receiver", fields: [receiverId], references: [id])
+  status     TradeStatus @default(PENDING)
+  createdAt  DateTime    @default(now())
+  expiresAt  DateTime
+
+  items TradeItem[]
+}
+
+model TradeItem {
+  id            String      @id @default(cuid())
+  tradeId       String
+  trade         Trade       @relation(fields: [tradeId], references: [id])
+  // Sin @unique global: una estampilla puede participar en varios trades a lo
+  // largo del tiempo (no de forma simultánea). El escrow simultáneo se garantiza
+  // con UserSticker.isLocked + un bloqueo atómico al crear el trade.
+  userStickerId String
+  userSticker   UserSticker @relation(fields: [userStickerId], references: [id])
+  side          TradeSide // qué lado ofrece esta estampilla
+
+  @@index([userStickerId])
+}
+
+// ---------- Monetización secundaria ----------
+model Cosmetic {
+  id         String       @id @default(cuid())
+  name       String
+  type       CosmeticType
+  priceGemas Int
+  imageUrl   String?
+  isActive   Boolean      @default(true)
+  createdAt  DateTime     @default(now())
+
+  ownedBy UserCosmetic[]
+}
+
+model UserCosmetic {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id])
+  cosmeticId String
+  cosmetic   Cosmetic @relation(fields: [cosmeticId], references: [id])
+  equipped   Boolean  @default(false)
+  acquiredAt DateTime @default(now())
+
+  @@unique([userId, cosmeticId])
+}
+
+model Subscription {
+  id              String             @id @default(cuid())
+  userId          String
+  user            User               @relation(fields: [userId], references: [id])
+  plan            SubscriptionPlan
+  status          SubscriptionStatus @default(ACTIVE)
+  currentPeriodEnd DateTime
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  @@unique([userId, plan])
+}
+
+model Sponsor {
+  id        String   @id @default(cuid())
+  name      String
+  logoUrl   String?
+  createdAt DateTime @default(now())
+
+  albums Album[]
+}
+
+// ---------- Cashout (Fase 3) ----------
+model CashoutRequest {
+  id            String        @id @default(cuid())
+  userId        String
+  user          User          @relation(fields: [userId], references: [id])
+  amountCoronas Int
+  amountFiat    Int // en centavos de la moneda local
+  status        CashoutStatus @default(PENDING)
+  createdAt     DateTime      @default(now())
+}

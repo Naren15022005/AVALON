@@ -1,0 +1,19 @@
+{
+  "name": "@avalon/config",
+  "version": "0.0.1",
+  "private": true,
+  "files": [
+    "tsconfig.base.json",
+    "tsconfig.nest.json",
+    "tsconfig.next.json",
+    "eslint.base.cjs",
+    "tailwind.base.cjs"
+  ],
+  "exports": {
+    "./tsconfig.base.json": "./tsconfig.base.json",
+    "./tsconfig.nest.json": "./tsconfig.nest.json",
+    "./tsconfig.next.json": "./tsconfig.next.json",
+    "./eslint.base.cjs": "./eslint.base.cjs",
+    "./tailwind.base.cjs": "./tailwind.base.cjs"
+  }
+}
