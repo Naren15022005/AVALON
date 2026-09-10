@@ -46,8 +46,12 @@ export default function RootLayout({
         <ThemeProvider>
           <I18nProvider>
             <AuthProvider>
-              <NavBar />
-              <div className="mx-auto max-w-[1320px] px-6 py-8">{children}</div>
+              <div className="flex min-h-screen">
+                <NavBar />
+                <main className="flex-1 overflow-x-hidden">
+                  <div className="mx-auto max-w-[1320px] px-6 py-8">{children}</div>
+                </main>
+              </div>
             </AuthProvider>
           </I18nProvider>
         </ThemeProvider>
